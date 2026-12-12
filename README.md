@@ -1,6 +1,10 @@
+<p align="center">
+  <a href="https://nineliveszerotrust.com/"><img src="https://raw.githubusercontent.com/j-dahl7/j-dahl7/7f740e91fb563554111dc37f13e59f8d0e969581/assets/nine-lives-banner.png" width="100%" alt="Nine Lives, Zero Trust — Curiosity Verified." /></a>
+</p>
+
 # LLM Prompt Injection Firewall
 
-![LLM Prompt Injection Firewall Architecture](https://nineliveszerotrust.com/images/blog/llm-firewall/architecture-pro.png)
+![LLM Prompt Injection Firewall Architecture](https://nineliveszerotrust.com/images/blog/llm-firewall/architecture-pro.png?v=20261212)
 
 > **Companion repo for the blog post: [Building an LLM Prompt Injection Firewall with AWS Lambda](https://nineliveszerotrust.com/blog/llm-prompt-injection-firewall/)**
 
