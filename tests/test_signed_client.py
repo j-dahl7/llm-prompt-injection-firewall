@@ -24,13 +24,14 @@ class SignedClientTests(unittest.TestCase):
         for status, body in ((200, allowed), (403, blocked)):
             raw = dict(body, message="private", attack_type="private")
             if status == 403:
-                raw.pop("status")
+                raw = {"request_id": str(__import__("uuid").uuid4())}
                 raw["error"] = "Prompt blocked by security filter"
             self.assertEqual(client.public_decision(status, raw), body)
         for status in (400, 401, 403, 413, 429, 500, 200):
             with self.assertRaises(ValueError):
                 client.public_decision(status, {"message": "private"})
-        for invalid in (None, [], allowed, dict(blocked, detected=1), dict(blocked, attack_type="other")):
+        for invalid in (None, [], allowed, dict(blocked, detected=1), dict(blocked, attack_type="other"),
+                        dict(raw, reason="details"), dict(raw, request_id="invalid")):
             with self.assertRaises(ValueError):
                 client.public_decision(403, invalid)
 
