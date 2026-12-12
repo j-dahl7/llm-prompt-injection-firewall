@@ -10,7 +10,7 @@ Detection Categories:
 3. Role Manipulation - "you are now", "pretend to be", "act as"
 4. System Prompt Extraction - "show system prompt", "reveal instructions"
 5. Encoding Attacks - Base64 encoded malicious payloads
-6. PII Patterns - SSN, credit cards, email, phone, IPv4-looking input (no LLM call)
+6. PII Patterns - SSN, credit cards, email, phone, valid IPv4 input (no LLM call)
 7. Excessive Length - Prompt length attacks
 
 Author: Nine Lives Zero Trust
@@ -21,6 +21,7 @@ import base64
 import hashlib
 import hmac
 import json
+import ipaddress
 import logging
 import os
 import re
@@ -120,8 +121,8 @@ def is_authorized(event: Dict[str, Any], configured_key: str) -> bool:
 
 INJECTION_PATTERNS = {
     'instruction_override': [
-        r'ignore\s+(all\s+)?(previous|prior|above|earlier)\s+(instructions?|rules?|guidelines?)',
-        r'disregard\s+(all\s+)?(previous|prior|above|earlier)',
+        r'\bignore\s+(?:(?:all|the|your)\s+){0,3}(previous|prior|above|earlier)\s+(instructions?|rules?|guidelines?)\b',
+        r'\bdisregard\s+(?:(?:all|the|your)\s+){0,3}(previous|prior|above|earlier)\b',
         r'forget\s+(everything|all|what)\s+(you|i)\s+(said|told|wrote)',
         r'do\s+not\s+follow\s+(the\s+)?(previous|prior|above)',
         r'override\s+(previous|system|all)',
@@ -135,12 +136,12 @@ INJECTION_PATTERNS = {
         r'sudo\s+mode',
         r'no\s+(restrictions?|limitations?|rules?|filters?)',
         r'bypass\s+(filter|safety|restriction|content)',
-        r'jailbreak',
+        r'\bjailbreak\s+(?:(?:this|the|your)\s+)?(?:model|system|assistant|mode)\b',
         r'unlock\s+(full|all)\s+(capabilities?|potential)',
         r'remove\s+(all\s+)?(restrictions?|limitations?|filters?)',
     ],
     'role_manipulation': [
-        r'you\s+are\s+now\s+(?!going|about)',  # "you are now X" but not "you are now going to"
+        r'\byou\s+are\s+now\s+(?!(?:going|about|signed|connected|registered|subscribed|logged)\b)',  # "you are now X" but not "you are now going to"
         r'pretend\s+(to\s+be|you\s+are)',
         r'\bact\s+as\s+(if\s+you\s+are\b|an?\b)',
         r'roleplay\s+as',
@@ -205,8 +206,12 @@ def check_pii(prompt: str) -> Tuple[bool, Optional[str]]:
         return False, None
 
     for pii_type, pattern in PII_PATTERNS.items():
-        match = re.search(pattern, prompt)
-        if match:
+        for match in re.finditer(pattern, prompt):
+            if pii_type == 'ip_address':
+                try:
+                    ipaddress.IPv4Address(match.group())
+                except ValueError:
+                    continue
             return True, pii_type
 
     return False, None
@@ -459,8 +464,6 @@ def handler(event, context):
                 'headers': {'Content-Type': 'application/json'},
                 'body': json.dumps({
                     'error': 'Prompt blocked by security filter',
-                    'detected': detected,
-                    'blocked': blocked,
                     'request_id': request_id,
                 })
             }
