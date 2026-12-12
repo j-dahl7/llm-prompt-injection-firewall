@@ -74,6 +74,23 @@ class SignedClientTests(unittest.TestCase):
                 client.invoke(self.endpoint, 'abc123def4', 'us-east-1', 'Hello', secret, None, opener)
         opener.open.assert_not_called()
 
+    def test_terraform_child_does_not_inherit_client_or_legacy_secret(self):
+        from unittest.mock import patch
+        import os
+
+        def child(*args, **kwargs):
+            self.assertNotIn("API_SHARED_SECRET", os.environ)
+            self.assertNotIn("TF_VAR_api_shared_secret", os.environ)
+            self.assertNotIn("x" * 32, str(args) + str(kwargs))
+            self.assertEqual(os.environ["AWS_PROFILE"], "mock")
+            return Mock(returncode=1)
+
+        with patch.dict(os.environ, {"API_SHARED_SECRET": "x" * 32,
+                                     "TF_VAR_api_shared_secret": "x" * 32, "AWS_PROFILE": "mock"}):
+            with patch("sys.argv", ["client", "--prompt", "test"]), patch.object(client.subprocess, "run", side_effect=child):
+                with self.assertRaisesRegex(ValueError, "Terraform outputs"):
+                    client.main()
+
     def test_gateway_requires_iam_and_only_grants_lambda_invocation_for_the_prompt_route(self):
         terraform = (ROOT / 'terraform/main.tf').read_text()
         self.assertIn('authorization_type = "AWS_IAM"', terraform)
