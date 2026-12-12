@@ -10,7 +10,7 @@
 # No model backend is included or invoked.
 
 terraform {
-  required_version = ">= 1.0.0, < 2.0.0"
+  required_version = ">= 1.3.0, < 2.0.0"
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -26,6 +26,8 @@ terraform {
 provider "aws" {
   region = var.aws_region
 }
+
+data "aws_caller_identity" "current" {}
 
 locals {
   metric_namespace = "LLMFirewall/${var.project_name}"
@@ -53,15 +55,31 @@ resource "aws_lambda_function" "firewall" {
   memory_size      = 256
   source_code_hash = data.archive_file.lambda_zip.output_base64sha256
 
+  reserved_concurrent_executions = var.reserved_concurrency
+
+  lifecycle {
+    precondition {
+      condition     = var.api_secret_arn != var.fingerprint_secret_arn
+      error_message = "Client and fingerprint secrets must be separate resources."
+    }
+    precondition {
+      condition = alltrue([for arn in [var.api_secret_arn, var.fingerprint_secret_arn, var.alarm_topic_arn] :
+        try(split(":", arn)[3] == var.aws_region && split(":", arn)[4] == data.aws_caller_identity.current.account_id, false)
+      ])
+      error_message = "Secrets and the alarm destination must use this deployment account and region."
+    }
+  }
+
   environment {
     variables = {
-      ATTACK_LOG_TABLE      = aws_dynamodb_table.attack_logs.name
-      ATTACK_RETENTION_DAYS = tostring(var.attack_retention_days)
-      API_SHARED_SECRET     = var.api_shared_secret
-      LOG_LEVEL             = "INFO"
-      BLOCK_MODE            = "true" # Set to "false" for detection-only mode
-      MAX_PROMPT_LENGTH     = "4000"
-      ENABLE_PII_CHECK      = "true"
+      ATTACK_LOG_TABLE       = aws_dynamodb_table.attack_logs.name
+      ATTACK_RETENTION_DAYS  = tostring(var.attack_retention_days)
+      API_SECRET_ARN         = var.api_secret_arn
+      FINGERPRINT_SECRET_ARN = var.fingerprint_secret_arn
+      LOG_LEVEL              = "INFO"
+      BLOCK_MODE             = "true" # Set to "false" for detection-only mode
+      MAX_PROMPT_LENGTH      = "4000"
+      ENABLE_PII_CHECK       = "true"
     }
   }
 
@@ -81,6 +99,7 @@ resource "aws_lambda_function" "firewall" {
   depends_on = [
     aws_cloudwatch_log_group.lambda_logs,
     aws_iam_role_policy.lambda_logging,
+    aws_iam_role_policy.read_keys,
     aws_iam_role_policy_attachment.lambda_xray,
   ]
 }
@@ -101,6 +120,20 @@ resource "aws_iam_role" "lambda_role" {
   })
 
   tags = var.tags
+}
+
+# Never resolve secret values in Terraform. Only Lambda reads these two ARNs.
+resource "aws_iam_role_policy" "read_keys" {
+  name = "${var.project_name}-read-keys"
+  role = aws_iam_role.lambda_role.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = [var.api_secret_arn, var.fingerprint_secret_arn]
+    }]
+  })
 }
 
 # Lambda logging permission scoped to the pre-created function log group
@@ -306,6 +339,9 @@ resource "aws_cloudwatch_log_metric_filter" "allowed_prompts" {
 # Alarm for attack spike
 resource "aws_cloudwatch_metric_alarm" "attack_spike" {
   alarm_name          = "${var.project_name}-attack-spike"
+  actions_enabled     = true
+  alarm_actions       = [var.alarm_topic_arn]
+  ok_actions          = [var.alarm_topic_arn]
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
   metric_name         = "BlockedAttacks"
@@ -321,6 +357,9 @@ resource "aws_cloudwatch_metric_alarm" "attack_spike" {
 # Alarm for errors
 resource "aws_cloudwatch_metric_alarm" "errors" {
   alarm_name          = "${var.project_name}-errors"
+  actions_enabled     = true
+  alarm_actions       = [var.alarm_topic_arn]
+  ok_actions          = [var.alarm_topic_arn]
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
   metric_name         = "Errors"
