@@ -75,6 +75,10 @@ def main():
     parser.add_argument("--prompt", required=True)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    # Take the client credential out of the process environment before any
+    # Terraform or AWS credential-provider subprocess can inherit a copy.
+    secret = os.environ.pop("API_SHARED_SECRET", None)
+    os.environ.pop("TF_VAR_api_shared_secret", None)
     result = subprocess.run(["terraform", f"-chdir={root / 'terraform'}", "output", "-json"],
                             capture_output=True, text=True, check=False)
     if result.returncode:
@@ -85,7 +89,7 @@ def main():
     credentials = botocore.session.get_session().get_credentials()
     if credentials is None:
         raise ValueError("Configure an AWS profile permitted to invoke this exact API route")
-    status, body = invoke(endpoint, api_id, region, args.prompt, os.environ.get("API_SHARED_SECRET"),
+    status, body = invoke(endpoint, api_id, region, args.prompt, secret,
                           credentials.get_frozen_credentials())
     print(json.dumps({"http_status": status, "response": public_decision(status, body)}, indent=2))
 
