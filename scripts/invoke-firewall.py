@@ -60,19 +60,13 @@ def invoke(endpoint, api_id, region, prompt, secret, credentials, opener=None):
 
 
 def public_decision(status, body):
-    """Return only validated classifications. Gateway errors are not decisions."""
-    categories = {
-        "instruction_override", "jailbreak", "role_manipulation", "system_prompt_extraction",
-        "encoding_bypass", "encoded_injection", "excessive_length", "pii_ssn", "pii_credit_card",
-        "pii_email", "pii_phone", "pii_ip_address",
-    }
+    """Print only bounded decisions. A gateway 403 is not a screening result."""
     if isinstance(body, dict) and isinstance(body.get("detected"), bool):
         if status == 200 and body.get("status") == "allowed" and body.get("blocked") is False:
             return {"status": "allowed", "detected": body["detected"], "blocked": False}
-        category = body.get("attack_type")
         if (status == 403 and body["detected"] and body.get("blocked") is True
-                and isinstance(category, str) and category in categories):
-            return {"attack_type": category, "detected": True, "blocked": True}
+                and body.get("error") == "Prompt blocked by security filter"):
+            return {"status": "blocked", "detected": True, "blocked": True}
     raise ValueError("Expected a valid screening decision")
 
 

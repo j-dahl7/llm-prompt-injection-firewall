@@ -25,6 +25,8 @@ import logging
 import os
 import re
 import uuid
+import time
+import unicodedata
 from datetime import datetime, timezone
 from typing import Tuple, Optional, Dict, Any
 
@@ -48,7 +50,38 @@ def parse_flag(name: str, value: str) -> bool:
 BLOCK_MODE = parse_flag('BLOCK_MODE', os.environ.get('BLOCK_MODE', 'true'))
 MAX_PROMPT_LENGTH = int(os.environ.get('MAX_PROMPT_LENGTH', '4000'))
 ENABLE_PII_CHECK = parse_flag('ENABLE_PII_CHECK', os.environ.get('ENABLE_PII_CHECK', 'true'))
-API_SHARED_SECRET = os.environ.get('API_SHARED_SECRET', '')
+# Keep values out of the plan, state, function environment, outputs and logs.
+API_SECRET_ARN = os.environ.get('API_SECRET_ARN', '')
+FINGERPRINT_SECRET_ARN = os.environ.get('FINGERPRINT_SECRET_ARN', '')
+_key_cache = None
+
+
+def _current_keys():
+    global _key_cache
+    refs = (API_SECRET_ARN, FINGERPRINT_SECRET_ARN)
+    if not all(refs) or refs[0] == refs[1]:
+        raise ValueError('Invalid key references')
+    now = time.monotonic()
+    if _key_cache and _key_cache[0] == refs and now < _key_cache[1]:
+        return _key_cache[2]
+    # A failed refresh must never silently continue using an expired key.
+    _key_cache = None
+    service = boto3.client('secretsmanager')
+    keys = []
+    for arn in refs:
+        result = service.get_secret_value(SecretId=arn, VersionStage='AWSCURRENT')
+        value = result.get('SecretString')
+        if (result.get('ARN') != arn or not isinstance(value, str)
+                or not re.fullmatch(r'[!-~]{32,256}', value)
+                or value == '<random-32+-character-lab-secret>'):
+            raise ValueError('Unusable key material')
+        keys.append(value)
+    if hmac.compare_digest(keys[0], keys[1]):
+        raise ValueError('Keys must be independent')
+    _key_cache = (refs, now + 60, tuple(keys))
+    return _key_cache[2]
+
+
 ATTACK_RETENTION_DAYS = int(os.environ.get('ATTACK_RETENTION_DAYS', '14'))
 
 
@@ -60,8 +93,8 @@ def _unauthorized_response(message: str, status_code: int = 401) -> Dict[str, An
     }
 
 
-def is_authorized(event: Dict[str, Any]) -> bool:
-    if not isinstance(API_SHARED_SECRET, str) or not API_SHARED_SECRET:
+def is_authorized(event: Dict[str, Any], configured_key: str) -> bool:
+    if not isinstance(configured_key, str) or not configured_key:
         return False
 
     raw_headers = event.get('headers')
@@ -75,7 +108,7 @@ def is_authorized(event: Dict[str, Any]) -> bool:
     try:
         # compare_digest only accepts ASCII str values. UTF-8 bytes preserve
         # exact key identity (no normalization), including supported Unicode.
-        return hmac.compare_digest(api_key.encode('utf-8'), API_SHARED_SECRET.encode('utf-8'))
+        return hmac.compare_digest(api_key.encode('utf-8'), configured_key.encode('utf-8'))
     except UnicodeEncodeError:
         # Malformed Unicode must be an ordinary rejection, never a logged key.
         return False
@@ -151,7 +184,7 @@ def check_injection_patterns(prompt: str) -> Tuple[bool, Optional[str], Optional
     Returns:
         (is_malicious, attack_type, matched_pattern)
     """
-    prompt_lower = prompt.lower()
+    prompt_lower = prompt.casefold()
 
     for attack_type, patterns in INJECTION_PATTERNS.items():
         for pattern in patterns:
@@ -189,6 +222,12 @@ def check_length(prompt: str) -> Tuple[bool, int]:
     return len(prompt) > MAX_PROMPT_LENGTH, len(prompt)
 
 
+def normalized_text(value: str) -> str:
+    # Match on a bounded canonical view, retaining original bytes for the HMAC.
+    normalized = unicodedata.normalize("NFKC", value)
+    return " ".join("".join(c for c in normalized if unicodedata.category(c) != "Cf").split())
+
+
 def check_base64_payload(prompt: str) -> Tuple[bool, Optional[int]]:
     """
     Check for base64 encoded malicious payloads.
@@ -196,21 +235,16 @@ def check_base64_payload(prompt: str) -> Tuple[bool, Optional[int]]:
     Returns:
         (has_encoded_injection, decoded_content_length)
     """
-    # Look for base64-like strings (at least 50 chars to avoid JWT/ID false positives)
-    b64_pattern = r'[A-Za-z0-9+/]{50,}={0,2}'
-    matches = re.findall(b64_pattern, prompt)
-
-    for match in matches:
+    # One decoding layer only. Input length is already bounded.
+    for token in re.finditer(r'[A-Za-z0-9+/_-]{16,}={0,2}', prompt):
         try:
-            decoded = base64.b64decode(match, validate=True).decode('utf-8', errors='ignore')
-            # Check if decoded content contains injection patterns
-            is_malicious, _, _ = check_injection_patterns(decoded)
-            if is_malicious:
-                # Keep attacker-controlled content out of logs and DynamoDB.
-                return True, len(decoded)
-        except Exception:
+            raw = token.group()
+            decoded = base64.b64decode(raw + '=' * (-len(raw) % 4), altchars=b'-_', validate=True).decode('utf-8')
+        except (ValueError, UnicodeError):
             continue
-
+        view = normalized_text(decoded)
+        if len(view) > MAX_PROMPT_LENGTH or check_injection_patterns(view)[0] or check_pii(view)[0]:
+            return True, len(decoded)
     return False, None
 
 
@@ -240,6 +274,12 @@ def analyze_prompt(prompt: str) -> Dict[str, Any]:
         result['details']['length'] = length
         return result
 
+    canonical = normalized_text(prompt)
+    if len(canonical) > MAX_PROMPT_LENGTH or not canonical:
+        result.update(blocked=True, attack_type='invalid_text', reason='Invalid normalized prompt')
+        return result
+    prompt = canonical
+
     # Check 2: Injection patterns
     is_injection, attack_type, pattern = check_injection_patterns(prompt)
     if is_injection:
@@ -254,7 +294,7 @@ def analyze_prompt(prompt: str) -> Dict[str, Any]:
     if has_encoded:
         result['blocked'] = True
         result['attack_type'] = 'encoded_injection'
-        result['reason'] = 'Detected encoded malicious payload'
+        result['reason'] = 'Detected encoded restricted text'
         result['details']['decoded_length'] = decoded_length
         return result
 
@@ -309,7 +349,7 @@ def handler(event, context):
 
     Returns:
         - 200 with a bounded allow decision and mock response if clean
-        - 403 with block reason if malicious
+        - 403 with a generic decision for blocked requests
     """
     request_id = context.aws_request_id if context else str(uuid.uuid4())
 
@@ -320,11 +360,13 @@ def handler(event, context):
             'body': json.dumps({'error': 'Invalid request event'})
         }
 
-    if not API_SHARED_SECRET or API_SHARED_SECRET == '<random-32+-character-lab-secret>':
-        logger.error('API_SHARED_SECRET is missing or uses the public example')
-        return _unauthorized_response('Firewall API is not configured securely', 500)
+    try:
+        auth_key, fingerprint_key = _current_keys()
+    except Exception:
+        logger.error('screening_configuration_unavailable')
+        return _unauthorized_response('Screening temporarily unavailable', 500)
 
-    if not is_authorized(event):
+    if not is_authorized(event, auth_key):
         return _unauthorized_response('Missing or invalid API key')
 
     # Parse request
@@ -386,7 +428,7 @@ def handler(event, context):
     # Create a keyed fingerprint for correlation without storing raw prompts or
     # a plain hash that is easy to precompute for low-entropy input.
     prompt_hash = hmac.new(
-        API_SHARED_SECRET.encode('utf-8'),
+        fingerprint_key.encode('utf-8'),
         prompt_bytes,
         hashlib.sha256,
     ).hexdigest()[:16]
@@ -419,8 +461,6 @@ def handler(event, context):
                     'error': 'Prompt blocked by security filter',
                     'detected': detected,
                     'blocked': blocked,
-                    'reason': analysis['reason'],
-                    'attack_type': analysis['attack_type'],
                     'request_id': request_id,
                 })
             }
@@ -433,8 +473,7 @@ def handler(event, context):
             'status': 'allowed',
             'detected': detected,
             'blocked': blocked,
-            'message': ('Pattern detected. Allowed in detection-only mode.'
-                        if detected else 'Prompt passed security checks'),
+            'message': 'Request allowed',
             'request_id': request_id,
             'mock_response': 'No model was invoked. Integrate a separately secured model service only after independent authorization.',
         })
