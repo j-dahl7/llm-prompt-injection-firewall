@@ -56,11 +56,12 @@ variable "api_shared_secret" {
 
   validation {
     condition = (
+      var.api_shared_secret != "<random-32+-character-lab-secret>" &&
       length(var.api_shared_secret) >= 32 &&
       length(var.api_shared_secret) <= 256 &&
       can(regex("^[!-~]+$", var.api_shared_secret))
     )
-    error_message = "api_shared_secret must be 32-256 printable ASCII characters without spaces (code points 33-126)."
+    error_message = "api_shared_secret must differ from the public example and contain 32-256 printable ASCII characters without spaces (code points 33-126)."
   }
 }
 

@@ -39,6 +39,35 @@ class FirewallTests(unittest.TestCase):
         self.table.items.clear()
         self.firewall.API_SHARED_SECRET = "a" * 32
 
+    def test_observation_and_block_decisions(self):
+        from unittest.mock import patch
+        for mode in ("", "1", "FALSE", " typo "):
+            with self.assertRaises(ValueError):
+                self.firewall.parse_block_mode(mode)
+        for mode, expected in (("false", 200), ("true", 403)):
+            block = self.firewall.parse_block_mode(mode)
+            with patch.object(self.firewall, "BLOCK_MODE", block), self.assertLogs(level="INFO") as logs:
+                response = self.firewall.handler(self._event({"prompt": "test@example.com"}), None)
+            self.assertEqual(response["statusCode"], expected)
+            body = json.loads(response["body"])
+            self.assertEqual(len(logs.records), 1)
+            for row in (vars(logs.records[0]), self.table.items[-1], body):
+                self.assertIs(row["detected"], True)
+                self.assertIs(row["blocked"], block)
+            if not block:
+                self.assertIn("detection-only", body["message"])
+
+    def test_public_placeholder_rejected(self):
+        placeholder = "<random-32+-character-lab-secret>"
+        self.firewall.API_SHARED_SECRET = placeholder
+        with self.assertLogs(level="ERROR"):
+            response = self.firewall.handler(self._event({"prompt": "hello"}, placeholder), None)
+        self.assertEqual(response["statusCode"], 500)
+        root = Path(__file__).resolve().parents[1]
+        variables = (root / "terraform/variables.tf").read_text(encoding="utf-8")
+        self.assertIn(f'var.api_shared_secret != "{placeholder}" &&', variables)
+        self.assertNotIn(placeholder, (root / "README.md").read_text(encoding="utf-8"))
+
     def test_unicode_keys_return_an_auth_decision_without_leaking_values(self):
         # Exercise the handler with strings that compare_digest(str, str)
         # rejects, without invoking boto3 or relying on edge header behavior.
@@ -269,6 +298,7 @@ class FirewallTests(unittest.TestCase):
         self.assertIn('log_format            = "JSON"', main)
         self.assertIn('application_log_level = "INFO"', main)
         self.assertIn('system_log_level      = "WARN"', main)
+        self.assertIn('pattern        = "{ $.detected IS TRUE }"', main)
         self.assertIn('pattern        = "{ $.blocked IS TRUE }"', main)
         self.assertIn('pattern        = "{ $.blocked IS FALSE }"', main)
         self.assertIn('filter blocked = true', main)  # Logs Insights uses a different grammar.
