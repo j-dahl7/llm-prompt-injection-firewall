@@ -49,19 +49,44 @@ variable "allowed_origins" {
   }
 }
 
-variable "api_shared_secret" {
-  description = "Shared secret required in the X-API-Key header when calling the firewall API"
+variable "api_secret_arn" {
+  description = "Full ARN of an existing Secrets Manager plaintext authentication secret"
   type        = string
-  sensitive   = true
-
+  nullable    = false
   validation {
-    condition = (
-      var.api_shared_secret != "<random-32+-character-lab-secret>" &&
-      length(var.api_shared_secret) >= 32 &&
-      length(var.api_shared_secret) <= 256 &&
-      can(regex("^[!-~]+$", var.api_shared_secret))
-    )
-    error_message = "api_shared_secret must differ from the public example and contain 32-256 printable ASCII characters without spaces (code points 33-126)."
+    condition     = can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[a-zA-Z0-9]{6}$", var.api_secret_arn))
+    error_message = "Provide a complete Secrets Manager ARN for the client authentication key."
+  }
+}
+
+variable "fingerprint_secret_arn" {
+  description = "Separate Secrets Manager ARN for the server-only prompt fingerprint key"
+  type        = string
+  nullable    = false
+  validation {
+    condition     = can(regex("^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[a-zA-Z0-9]{6}$", var.fingerprint_secret_arn))
+    error_message = "Provide a complete Secrets Manager ARN for the fingerprint key."
+  }
+}
+
+variable "alarm_topic_arn" {
+  description = "Existing standard SNS topic ARN with confirmed subscribers in this region and account"
+  type        = string
+  nullable    = false
+  validation {
+    condition     = can(regex("^arn:aws:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", var.alarm_topic_arn))
+    error_message = "Provide a standard SNS topic ARN without wildcards."
+  }
+}
+
+variable "reserved_concurrency" {
+  description = "Maximum parallel Lambda invocations reserved from the account's regional capacity"
+  type        = number
+  default     = 2
+  nullable    = false
+  validation {
+    condition     = var.reserved_concurrency >= 1 && var.reserved_concurrency <= 10 && floor(var.reserved_concurrency) == var.reserved_concurrency
+    error_message = "Choose a whole number from 1 through 10 after checking regional capacity."
   }
 }
 
