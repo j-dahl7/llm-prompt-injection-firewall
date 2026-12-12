@@ -18,6 +18,18 @@ class Response(io.BytesIO):
 class SignedClientTests(unittest.TestCase):
     endpoint = 'https://abc123def4.execute-api.us-east-1.amazonaws.com/prompt'
 
+    def test_cli_only_emits_validated_decisions(self):
+        allowed = dict(status="allowed", detected=False, blocked=False)
+        blocked = dict(attack_type="pii_email", detected=True, blocked=True)
+        for status, body in ((200, allowed), (403, blocked)):
+            self.assertEqual(client.public_decision(status, dict(body, message="private")), body)
+        for status in (400, 401, 403, 413, 429, 500, 200):
+            with self.assertRaises(ValueError):
+                client.public_decision(status, {"message": "private"})
+        for invalid in (None, [], allowed, dict(blocked, detected=1), dict(blocked, attack_type="other")):
+            with self.assertRaises(ValueError):
+                client.public_decision(403, invalid)
+
     def test_sdk_signs_the_exact_route_with_temporary_credentials_and_bounded_transport(self):
         opener = Mock()
         opener.open.return_value = Response(b'{"status":"allowed"}')
