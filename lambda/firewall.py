@@ -39,15 +39,15 @@ dynamodb = boto3.resource('dynamodb')
 attack_table = dynamodb.Table(os.environ.get('ATTACK_LOG_TABLE', 'llm-firewall-attacks'))
 
 # Configuration
-def parse_block_mode(value: str) -> bool:
+def parse_flag(name: str, value: str) -> bool:
     if value not in ("true", "false"):
-        raise ValueError("BLOCK_MODE must be true or false")
+        raise ValueError(f"{name} must be true or false")
     return value == "true"
 
 
-BLOCK_MODE = parse_block_mode(os.environ.get('BLOCK_MODE', 'true'))
+BLOCK_MODE = parse_flag('BLOCK_MODE', os.environ.get('BLOCK_MODE', 'true'))
 MAX_PROMPT_LENGTH = int(os.environ.get('MAX_PROMPT_LENGTH', '4000'))
-ENABLE_PII_CHECK = os.environ.get('ENABLE_PII_CHECK', 'true').lower() == 'true'
+ENABLE_PII_CHECK = parse_flag('ENABLE_PII_CHECK', os.environ.get('ENABLE_PII_CHECK', 'true'))
 API_SHARED_SECRET = os.environ.get('API_SHARED_SECRET', '')
 ATTACK_RETENTION_DAYS = int(os.environ.get('ATTACK_RETENTION_DAYS', '14'))
 
@@ -292,8 +292,9 @@ def log_attack(attack_id: str, analysis: Dict[str, Any], source_ip: str,
             'prompt_hash': prompt_hash,  # Hash only, never store actual prompts
             'details': analysis['details'],
         })
-    except Exception as e:
-        logger.error(f"Failed to log attack: {e}")
+    except Exception:
+        # Provider exceptions can include submitted fields and resource details.
+        logger.error("detection_write_failed", extra={"request_id": attack_id})
 
 
 # =============================================================================

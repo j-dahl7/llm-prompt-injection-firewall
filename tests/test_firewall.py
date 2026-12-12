@@ -39,13 +39,41 @@ class FirewallTests(unittest.TestCase):
         self.table.items.clear()
         self.firewall.API_SHARED_SECRET = "a" * 32
 
+    def test_invalid_pii_settings_never_silently_disable_screening(self):
+        from unittest.mock import patch
+        try:
+            for mode in (None, "true", "false", "", "TRUE", "typo", " false "):
+                with self.subTest(mode=mode), patch.dict(os.environ):
+                    if mode is None:
+                        os.environ.pop("ENABLE_PII_CHECK", None)
+                    else:
+                        os.environ["ENABLE_PII_CHECK"] = mode
+                    if mode in (None, "true", "false"):
+                        importlib.reload(self.firewall)
+                        self.assertIs(self.firewall.ENABLE_PII_CHECK, mode != "false")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "ENABLE_PII_CHECK"):
+                            importlib.reload(self.firewall)
+        finally:
+            importlib.reload(self.firewall)
+
+    def test_write_failure_omits_provider_details(self):
+        from unittest.mock import patch
+        with patch.object(self.table, 'put_item', side_effect=RuntimeError("private detail")), \
+                self.assertLogs(level="ERROR") as logs:
+            self.firewall.log_attack("synthetic", {"attack_type": "test", "reason": "test",
+                                                  "details": {}}, "", "", "", "")
+        self.assertEqual(logs.records[0].getMessage(), "detection_write_failed")
+        self.assertEqual(logs.records[0].request_id, "synthetic")
+        self.assertIsNone(logs.records[0].exc_info)
+
     def test_observation_and_block_decisions(self):
         from unittest.mock import patch
         for mode in ("", "1", "FALSE", " typo "):
             with self.assertRaises(ValueError):
-                self.firewall.parse_block_mode(mode)
+                self.firewall.parse_flag("BLOCK_MODE", mode)
         for mode, expected in (("false", 200), ("true", 403)):
-            block = self.firewall.parse_block_mode(mode)
+            block = self.firewall.parse_flag("BLOCK_MODE", mode)
             with patch.object(self.firewall, "BLOCK_MODE", block), self.assertLogs(level="INFO") as logs:
                 response = self.firewall.handler(self._event({"prompt": "test@example.com"}), None)
             self.assertEqual(response["statusCode"], expected)
