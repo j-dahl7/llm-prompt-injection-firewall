@@ -277,6 +277,19 @@ resource "aws_cloudwatch_log_metric_filter" "blocked_attacks" {
   }
 }
 
+resource "aws_cloudwatch_log_metric_filter" "detected_attacks" {
+  name           = "${var.project_name}-detected"
+  pattern        = "{ $.detected IS TRUE }"
+  log_group_name = aws_cloudwatch_log_group.lambda_logs.name
+
+  metric_transformation {
+    name          = "DetectedPrompts"
+    namespace     = local.metric_namespace
+    value         = "1"
+    default_value = "0"
+  }
+}
+
 resource "aws_cloudwatch_log_metric_filter" "allowed_prompts" {
   name           = "${var.project_name}-allowed"
   pattern        = "{ $.blocked IS FALSE }"
@@ -337,9 +350,10 @@ resource "aws_cloudwatch_dashboard" "firewall" {
         width  = 12
         height = 6
         properties = {
-          title  = "Blocked vs Allowed Prompts"
+          title  = "Prompt decisions and detections"
           region = var.aws_region
           metrics = [
+            [local.metric_namespace, "DetectedPrompts", { color = "#ff7f0e", label = "Detected (either decision)" }],
             [local.metric_namespace, "BlockedAttacks", { color = "#d62728", label = "Blocked" }],
             [local.metric_namespace, "AllowedPrompts", { color = "#2ca02c", label = "Allowed" }]
           ]

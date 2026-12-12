@@ -39,7 +39,13 @@ dynamodb = boto3.resource('dynamodb')
 attack_table = dynamodb.Table(os.environ.get('ATTACK_LOG_TABLE', 'llm-firewall-attacks'))
 
 # Configuration
-BLOCK_MODE = os.environ.get('BLOCK_MODE', 'true').lower() == 'true'
+def parse_block_mode(value: str) -> bool:
+    if value not in ("true", "false"):
+        raise ValueError("BLOCK_MODE must be true or false")
+    return value == "true"
+
+
+BLOCK_MODE = parse_block_mode(os.environ.get('BLOCK_MODE', 'true'))
 MAX_PROMPT_LENGTH = int(os.environ.get('MAX_PROMPT_LENGTH', '4000'))
 ENABLE_PII_CHECK = os.environ.get('ENABLE_PII_CHECK', 'true').lower() == 'true'
 API_SHARED_SECRET = os.environ.get('API_SHARED_SECRET', '')
@@ -269,11 +275,13 @@ def analyze_prompt(prompt: str) -> Dict[str, Any]:
 
 def log_attack(attack_id: str, analysis: Dict[str, Any], source_ip: str,
                prompt_hash: str, caller_arn: str, gateway_request_id: str):
-    """Log blocked attack to DynamoDB for analysis."""
+    """Log detected activity to DynamoDB for analysis."""
     try:
         now = datetime.now(timezone.utc)
         attack_table.put_item(Item={
             'attack_id': attack_id,
+            'detected': True,
+            'blocked': BLOCK_MODE,
             'timestamp': now.isoformat(),
             'expires_at': int(now.timestamp()) + ATTACK_RETENTION_DAYS * 86400,
             'attack_type': analysis['attack_type'],
@@ -311,8 +319,8 @@ def handler(event, context):
             'body': json.dumps({'error': 'Invalid request event'})
         }
 
-    if not API_SHARED_SECRET:
-        logger.error('API_SHARED_SECRET is not configured')
+    if not API_SHARED_SECRET or API_SHARED_SECRET == '<random-32+-character-lab-secret>':
+        logger.error('API_SHARED_SECRET is missing or uses the public example')
         return _unauthorized_response('Firewall API is not configured securely', 500)
 
     if not is_authorized(event):
@@ -384,9 +392,12 @@ def handler(event, context):
 
     # Lambda's JSON logging configuration promotes these `extra` fields to the
     # top-level log object, where CloudWatch metric filters can address them.
+    detected = analysis['blocked']
+    blocked = detected and BLOCK_MODE
     log_entry = {
         'request_id': request_id,
-        'blocked': analysis['blocked'],
+        'detected': detected,
+        'blocked': blocked,
         'attack_type': analysis['attack_type'],
         'reason': analysis['reason'],
         'source_ip': source_ip,
@@ -396,23 +407,22 @@ def handler(event, context):
     }
     logger.info('prompt_screening_result', extra=log_entry)
 
-    if analysis['blocked']:
+    if detected:
         # Log attack to DynamoDB
         log_attack(request_id, analysis, source_ip, prompt_hash, caller_arn, gateway_request_id)
-        if BLOCK_MODE:
+        if blocked:
             return {
                 'statusCode': 403,
                 'headers': {'Content-Type': 'application/json'},
                 'body': json.dumps({
                     'error': 'Prompt blocked by security filter',
+                    'detected': detected,
+                    'blocked': blocked,
                     'reason': analysis['reason'],
                     'attack_type': analysis['attack_type'],
                     'request_id': request_id,
                 })
             }
-        else:
-            # Detection-only mode - log but allow through
-            logger.warning(f"DETECTION ONLY - Would have blocked: {analysis['attack_type']}")
 
     # This lab returns a bounded decision; it does not forward the prompt.
     return {
@@ -420,7 +430,10 @@ def handler(event, context):
         'headers': {'Content-Type': 'application/json'},
         'body': json.dumps({
             'status': 'allowed',
-            'message': 'Prompt passed security checks',
+            'detected': detected,
+            'blocked': blocked,
+            'message': ('Pattern detected. Allowed in detection-only mode.'
+                        if detected else 'Prompt passed security checks'),
             'request_id': request_id,
             'mock_response': 'No model was invoked. Integrate a separately secured model service only after independent authorization.',
         })
