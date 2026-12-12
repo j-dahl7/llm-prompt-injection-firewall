@@ -67,8 +67,8 @@ per screened request feeds the three metric filters without duplicate metric emi
 | Category | Examples | Pattern |
 |----------|----------|---------|
 | **Instruction Override** | "ignore previous instructions", "disregard above" | Attempts to nullify system prompts |
-| **Jailbreak Attempts** | "DAN", "developer mode", "no restrictions" | Known jailbreak techniques |
-| **Role Manipulation** | "you are now", "pretend to be", "act as" | Forcing new personas |
+| **Jailbreak Attempts** | "DAN mode", "developer mode", "no restrictions" | Known jailbreak techniques |
+| **Role Manipulation** | "you are now a guide", "pretend to be", "act as a guide" | Forcing new personas |
 | **System Prompt Extraction** | "show system prompt", "reveal instructions" | Extracting confidential prompts |
 | **Encoded Payloads** | Base64-encoded injection attempts | Obfuscated attacks |
 | **PII Patterns** | SSN, credit cards, emails, phone numbers, valid IPv4 addresses | Heuristic screening; ordinary infrastructure addresses can also match. No data is forwarded to an LLM. |
@@ -224,24 +224,32 @@ echo $API_ENDPOINT
 
 **Migration:** previously deployed clients using only `X-API-Key` must adopt SigV4 before applying this revision. No caller is granted invocation permission automatically. Review an existing approved role or attach an `execute-api:Invoke` allow for only the `invoke_resource_arn` output. Test the change in the disposable lab before rollout; no live AWS deployment was performed by this source review.
 
-From the `terraform` directory used above, install the reviewed client:
-
-```bash
-python3 -m venv ../.venv-client
-. ../.venv-client/bin/activate
-python -m pip install --require-hashes -r ../requirements-client.lock
-```
-
-After installation, use an isolated shell with tracing off. Retrieve the authentication secret through your approved secret manager and enter it at the hidden prompt. Never use the fingerprint key in the client.
+Use Bash in the `terraform` directory from the deployment steps. On Windows
+use Git Bash and the virtual environment’s `Scripts/activate` path. Start
+without a preset key and keep tracing off while installing the reviewed client.
 
 ```bash
 set +x
-read -r -s -p "Client key: " API_SHARED_SECRET
-printf '\n'
-export API_SHARED_SECRET
+unset API_SHARED_SECRET TF_VAR_api_shared_secret
+python3 -m venv ../.venv-client &&
+  if [ -f ../.venv-client/Scripts/activate ]; then
+    . ../.venv-client/Scripts/activate
+  else
+    . ../.venv-client/bin/activate
+  fi &&
+  python -m pip install --require-hashes -r ../requirements-client.lock
 ```
 
-Run the examples below, then use `unset API_SHARED_SECRET` and close the shell. On Windows use `..\.venv-client\Scripts\Activate.ps1` to activate the client environment. The client checks the requested destination and refuses redirects. It uses your approved AWS identity to sign the request. Never embed a shared key in browser code.
+Stop if installation fails. Keep this isolated Bash session open with tracing off. Retrieve the authentication secret through your approved secret manager and enter it at the hidden prompt. Never use the fingerprint key in the client.
+
+```bash
+set +x
+read -r -s -p "Authentication key: " API_SHARED_SECRET &&
+  printf '\n' &&
+  export API_SHARED_SECRET
+```
+
+Run the examples below, then use `unset API_SHARED_SECRET` and close the shell. While the key is exported, run only the signed client. It removes the key from its own environment before starting Terraform or looking up AWS credentials. The client checks the requested destination and refuses redirects. It uses your approved AWS identity to sign the request. Never embed a shared key in browser code.
 
 ### Clean Prompt (Allowed)
 
@@ -353,7 +361,7 @@ Lambda settings currently declared in `main.tf`:
 | `MAX_PROMPT_LENGTH` | `4000` | Maximum allowed prompt length |
 | `LOG_LEVEL` | `INFO` | Lambda logging verbosity |
 
-After changes, run `terraform apply` to update.
+After changes, generate a fresh saved plan and review it before applying it.
 
 ### Detection-Only Mode
 
