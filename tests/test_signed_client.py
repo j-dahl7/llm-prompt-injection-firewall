@@ -20,9 +20,13 @@ class SignedClientTests(unittest.TestCase):
 
     def test_cli_only_emits_validated_decisions(self):
         allowed = dict(status="allowed", detected=False, blocked=False)
-        blocked = dict(attack_type="pii_email", detected=True, blocked=True)
+        blocked = dict(status="blocked", detected=True, blocked=True)
         for status, body in ((200, allowed), (403, blocked)):
-            self.assertEqual(client.public_decision(status, dict(body, message="private")), body)
+            raw = dict(body, message="private", attack_type="private")
+            if status == 403:
+                raw.pop("status")
+                raw["error"] = "Prompt blocked by security filter"
+            self.assertEqual(client.public_decision(status, raw), body)
         for status in (400, 401, 403, 413, 429, 500, 200):
             with self.assertRaises(ValueError):
                 client.public_decision(status, {"message": "private"})

@@ -60,3 +60,4 @@ jobs:
           terraform fmt -check -recursive terraform
           terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
           terraform -chdir=terraform validate
+          terraform -chdir=terraform test
