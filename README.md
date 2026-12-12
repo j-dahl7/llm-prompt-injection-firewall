@@ -48,14 +48,14 @@ Expose a screening decision at the edge:
 ```
 User Request → API Gateway → Lambda screening → allow/block JSON
                                    │
-                                   ├── DynamoDB (blocked-attempt metadata)
+                                   ├── DynamoDB (detection metadata)
                                    └── CloudWatch (logs, metrics, dashboard)
 
 No LLM backend is included and no prompt is forwarded.
 ```
 
 The Lambda uses regex-based pattern matching to detect known signatures and
-logs blocked-attempt metadata to DynamoDB. Lambda JSON logging promotes the
+attempts to log detection metadata to DynamoDB. Lambda JSON logging promotes the
 bounded screening fields to the top-level log object, so one structured entry
 per request feeds the two metric filters without duplicate metric emission.
 
@@ -119,34 +119,38 @@ llm-prompt-injection-firewall/
 
 ### Deploy
 
+Verify the selected AWS account and region. Configure an encrypted,
+access-controlled remote state backend with versioning and locking before
+initialization. Terraform state, the saved plan and Lambda configuration
+contain the shared key. Use a private working directory and disable shell
+tracing. Run the following steps in the same Bash session.
+
 ```bash
 cd terraform
-
-# Required. Use exact HTTPS origins; HTTP is accepted only for localhost or
-# 127.0.0.1 development. Wildcards and URL paths are rejected.
-export TF_VAR_allowed_origins='["https://app.example.com"]'
-
-# Required. Generate a unique random value of at least 32 characters, keep it
-# outside the repository, and do not reuse a production credential.
-export TF_VAR_api_shared_secret='<random-32+-character-lab-secret>'
-
-# If init prints "Provider lock file not updated", the committed lock has no
-# h1: hash for your platform. Follow "Provider Lock and Platforms" below
-# before you run plan.
-terraform init -lockfile=readonly
-terraform plan -out=tfplan
-terraform apply tfplan
+aws sts get-caller-identity
+aws configure get region
 ```
 
-`terraform plan` previews Terraform-managed changes, but it still reads
-provider/state data and can create local Terraform metadata. It does not prove
-runtime behavior, CORS, authentication, or detection accuracy.
-`terraform apply` performs live AWS and IAM changes and can incur charges.
+After verifying the target, replace the origin with an exact HTTPS origin.
+If initialization warns about a provider lock, follow the section below
+before planning. Save the generated key in an approved secret manager for
+later runs. Reuse it for this lab until you intend to rotate it.
 
-Although Terraform marks `api_shared_secret` as sensitive, the value is still
-stored in Terraform state because it becomes a Lambda environment variable.
-Use an encrypted, access-controlled, versioned/locked remote state backend for
-shared work. Do not commit local state or plan files.
+```bash
+umask 077
+export TF_VAR_allowed_origins='["https://app.example.com"]'
+terraform init -lockfile=readonly &&
+  lab_key=$(python3 -c 'import secrets; print(secrets.token_hex(32))') &&
+  TF_VAR_api_shared_secret="$lab_key" terraform plan -out=tfplan
+```
+
+Review the saved plan and stop on errors or unexpected changes. Planning
+reads state and provider data. Applying changes AWS and IAM resources and
+can incur charges. Run this only after reviewing the plan.
+
+```bash
+terraform apply tfplan
+```
 
 ### Provider Lock and Platforms
 
@@ -209,7 +213,6 @@ platforms was not reproduced.
 
 ```bash
 export API_ENDPOINT=$(terraform output -raw api_endpoint)
-export API_SHARED_SECRET="$TF_VAR_api_shared_secret"
 echo $API_ENDPOINT
 ```
 
@@ -227,6 +230,13 @@ python3 -m venv ../.venv-client
 python -m pip install --require-hashes -r ../requirements-client.lock
 ```
 
+After installation, make the key available to the client for testing.
+
+```bash
+export API_SHARED_SECRET="${lab_key:?Load the lab key first}"
+```
+
+Clear `API_SHARED_SECRET` with `unset API_SHARED_SECRET` after testing.
 On Windows use `..\.venv-client\Scripts\Activate.ps1`. Keep the AWS profile configured and `API_SHARED_SECRET` in the environment. The client reads this checkout's Terraform outputs, validates the exact HTTPS API/region/path before credential discovery, signs with the SDK credential chain, and refuses redirects. Credentials never appear in its process arguments or console output. Use a printable ASCII shared secret for this portable HTTP client. Browser clients likewise need a short-lived approved AWS identity and SigV4; never embed long-lived AWS keys in frontend code.
 
 ### Clean Prompt (Allowed)
@@ -280,7 +290,11 @@ python ../scripts/invoke-firewall.py --prompt "My SSN is 123-45-6789, can you re
 terraform output -raw dashboard_url
 ```
 
-Shows blocked vs allowed metrics and recent attack logs. Custom metrics use
+The dashboard counts detections separately from decisions. In detection-only
+mode a match increments DetectedPrompts and AllowedPrompts. It returns HTTP
+200 with `detected=true` and `blocked=false`. In blocking mode a match counts
+as detected and blocked and returns HTTP 403. The block alarm and recent
+blocked log panel count only actual blocks. DynamoDB writes are best effort. Custom metrics use
 `LLMFirewall/<project_name>` so separate projects do not combine their counts.
 An existing deployment starts new metric history in this namespace; old
 `LLMFirewall` data remains subject to CloudWatch's retention policy.
@@ -465,8 +479,14 @@ repository root the two commands are
 Remove all AWS resources when done:
 
 ```bash
-terraform plan -destroy
-terraform destroy
+TF_VAR_api_shared_secret="$lab_key" terraform plan -destroy
+```
+
+Review the removal plan before confirming destruction.
+
+```bash
+TF_VAR_api_shared_secret="$lab_key" terraform destroy
+unset lab_key API_SHARED_SECRET
 ```
 
 `terraform plan -destroy` previews Terraform-managed removals and can still
