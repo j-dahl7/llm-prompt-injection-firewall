@@ -71,7 +71,7 @@ per screened request feeds the three metric filters without duplicate metric emi
 | **Role Manipulation** | "you are now", "pretend to be", "act as" | Forcing new personas |
 | **System Prompt Extraction** | "show system prompt", "reveal instructions" | Extracting confidential prompts |
 | **Encoded Payloads** | Base64-encoded injection attempts | Obfuscated attacks |
-| **PII Patterns** | SSN, credit cards, emails, phone numbers, IPv4-looking strings | Heuristic screening; ordinary infrastructure addresses can also match. No data is forwarded to an LLM. |
+| **PII Patterns** | SSN, credit cards, emails, phone numbers, valid IPv4 addresses | Heuristic screening; ordinary infrastructure addresses can also match. No data is forwarded to an LLM. |
 
 ---
 
@@ -416,8 +416,8 @@ a per-IP or per-user authorization control.
 1. **Length Check** - Reject prompts over `MAX_PROMPT_LENGTH`
 2. **Pattern Matching** - Check against `INJECTION_PATTERNS` dictionary
 3. **Base64 Decode** - Detect encoded payloads hiding injection attempts
-4. **PII Scan** - Find SSN, credit-card, email, phone, and IPv4-looking patterns;
-   the address regex is not a validity check and can flag benign operational input
+4. **PII Scan** - Find SSN, credit-card, email, phone, and IPv4 patterns.
+   Check candidate IPv4 addresses for validity. Real addresses can still flag benign operational input.
 
 Pattern matching can produce both false positives and false negatives and is
 vulnerable to reformulation, multilingual inputs, Unicode tricks, and novel
@@ -454,7 +454,7 @@ upgrading an existing deployment.
 Caller attribution is trustworthy for the configured IAM-authorized Gateway
 path. A principal allowed to invoke Lambda directly can construct a synthetic
 event; the handler does not treat those fields as an additional authorization
-check. Fingerprints are correlation metadata. Restrict access to the logs, table and separate fingerprint key. The caller receives the decision and request ID. Only internal records include categories and reasons.
+check. Fingerprints are correlation metadata. Restrict access to the logs, table and separate fingerprint key. The caller receives the decision and request ID. A block returns only a generic error and a request ID. Only internal records include categories and reasons.
 
 ## Local Validation
 

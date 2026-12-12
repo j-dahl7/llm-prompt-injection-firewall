@@ -64,9 +64,11 @@ def public_decision(status, body):
     if isinstance(body, dict) and isinstance(body.get("detected"), bool):
         if status == 200 and body.get("status") == "allowed" and body.get("blocked") is False:
             return {"status": "allowed", "detected": body["detected"], "blocked": False}
-        if (status == 403 and body["detected"] and body.get("blocked") is True
-                and body.get("error") == "Prompt blocked by security filter"):
-            return {"status": "blocked", "detected": True, "blocked": True}
+    if (status == 403 and isinstance(body, dict) and set(body) == {"error", "request_id"}
+            and body["error"] == "Prompt blocked by security filter"
+            and isinstance(body["request_id"], str)
+            and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", body["request_id"])):
+        return {"status": "blocked", "detected": True, "blocked": True}
     raise ValueError("Expected a valid screening decision")
 
 
