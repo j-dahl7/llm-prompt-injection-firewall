@@ -59,6 +59,23 @@ def invoke(endpoint, api_id, region, prompt, secret, credentials, opener=None):
         return response.status, json.loads(payload)
 
 
+def public_decision(status, body):
+    """Return only validated classifications. Gateway errors are not decisions."""
+    categories = {
+        "instruction_override", "jailbreak", "role_manipulation", "system_prompt_extraction",
+        "encoding_bypass", "encoded_injection", "excessive_length", "pii_ssn", "pii_credit_card",
+        "pii_email", "pii_phone", "pii_ip_address",
+    }
+    if isinstance(body, dict) and isinstance(body.get("detected"), bool):
+        if status == 200 and body.get("status") == "allowed" and body.get("blocked") is False:
+            return {"status": "allowed", "detected": body["detected"], "blocked": False}
+        category = body.get("attack_type")
+        if (status == 403 and body["detected"] and body.get("blocked") is True
+                and isinstance(category, str) and category in categories):
+            return {"attack_type": category, "detected": True, "blocked": True}
+    raise ValueError("Expected a valid screening decision")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prompt", required=True)
@@ -76,7 +93,7 @@ def main():
         raise ValueError("Configure an AWS profile permitted to invoke this exact API route")
     status, body = invoke(endpoint, api_id, region, args.prompt, os.environ.get("API_SHARED_SECRET"),
                           credentials.get_frozen_credentials())
-    print(json.dumps({"http_status": status, "response": body}, indent=2))
+    print(json.dumps({"http_status": status, "response": public_decision(status, body)}, indent=2))
 
 
 if __name__ == "__main__":

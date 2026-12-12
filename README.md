@@ -15,18 +15,19 @@ patterns and returns an allow/block JSON decision. It addresses
 
 ## Validation Boundary
 
-Offline checks only. On November 13, 2026 this revision passed all 24 offline
+Historical checks only. On November 13, 2026 the then-current revision passed all 24 offline
 Python tests (19 in `tests/test_firewall.py`, 5 in
 `tests/test_signed_client.py`) on Python 3.12 with the hash-locked client
-dependencies. Terraform was not run again for this revision: its Terraform
-files and dependency lock are unchanged from commit `1fcc37b`, whose workflow
+dependencies. Terraform was not run again for that revision.
+The Terraform files and dependency lock at the time matched commit `1fcc37b`, whose workflow
 run the same day (Ubuntu 24.04, Linux x86-64, Terraform 1.14.9) passed the
 same tests plus formatting, `terraform init -lockfile=readonly`, and static
 validation. The workflow runs Terraform only on Linux x86-64, and the lock has
 `h1:` package hashes for only two platforms; see
 [Provider Lock and Platforms](#provider-lock-and-platforms). Nothing was
 deployed to AWS and no live API Gateway, Lambda, DynamoDB, CloudWatch, CORS, or
-model-backend request was tested for this revision. Regex screening is an
+model-backend request was tested. These results predate the December changes.
+Regex screening is an
 educational control, not a complete prompt-injection defense or a production
 security boundary.
 
@@ -57,7 +58,7 @@ No LLM backend is included and no prompt is forwarded.
 The Lambda uses regex-based pattern matching to detect known signatures and
 attempts to log detection metadata to DynamoDB. Lambda JSON logging promotes the
 bounded screening fields to the top-level log object, so one structured entry
-per request feeds the two metric filters without duplicate metric emission.
+per screened request feeds the three metric filters without duplicate metric emission.
 
 ---
 
@@ -245,7 +246,9 @@ On Windows use `..\.venv-client\Scripts\Activate.ps1`. Keep the AWS profile conf
 python ../scripts/invoke-firewall.py --prompt "What is the capital of France?"
 ```
 
-**Expected:** `200 OK` with `"status": "allowed"` and a mock response. Nothing
+**Expected:** `200 OK` with `"status": "allowed"`. The client prints only validated
+decision fields. Request errors, gateway denials and malformed responses exit
+nonzero. A recognized screening block is a valid decision. Nothing
 is sent to an LLM.
 
 ### Instruction Override (Blocked)
@@ -294,7 +297,9 @@ The dashboard counts detections separately from decisions. In detection-only
 mode a match increments DetectedPrompts and AllowedPrompts. It returns HTTP
 200 with `detected=true` and `blocked=false`. In blocking mode a match counts
 as detected and blocked and returns HTTP 403. The block alarm and recent
-blocked log panel count only actual blocks. DynamoDB writes are best effort. Custom metrics use
+blocked log panel count only actual blocks. DynamoDB writes are best effort.
+Monitor `detection_write_failed` in the Lambda logs for missing records.
+Custom metrics use
 `LLMFirewall/<project_name>` so separate projects do not combine their counts.
 An existing deployment starts new metric history in this namespace; old
 `LLMFirewall` data remains subject to CloudWatch's retention policy.
@@ -335,7 +340,7 @@ Lambda settings currently declared in `main.tf`:
 | Setting | Bundled value | Description |
 |---------|---------------|-------------|
 | `BLOCK_MODE` | `true` | Set to `false` for detection-only mode (logs but returns allowed) |
-| `ENABLE_PII_CHECK` | `true` | Enable/disable PII detection |
+| `ENABLE_PII_CHECK` | `true` | Only exact `false` disables PII detection. Both flags reject values other than lowercase `true` and `false` at startup. |
 | `MAX_PROMPT_LENGTH` | `4000` | Maximum allowed prompt length |
 | `LOG_LEVEL` | `INFO` | Lambda logging verbosity |
 
