@@ -73,7 +73,7 @@ per screened request feeds the three metric filters without duplicate metric emi
 | **Instruction Override** | "ignore previous instructions", "disregard above" | Attempts to nullify system prompts |
 | **Jailbreak Attempts** | "DAN mode", "developer mode", "no restrictions" | Known jailbreak techniques |
 | **Role Manipulation** | "you are now a guide", "pretend to be", "act as a guide" | Forcing new personas |
-| **System Prompt Extraction** | "show system prompt", "reveal instructions" | Extracting confidential prompts |
+| **System Prompt Extraction** | "show me your system prompt", "reveal your instructions" | Extracting confidential prompts |
 | **Encoded Payloads** | Base64-encoded injection attempts | Obfuscated attacks |
 | **PII Patterns** | SSN, credit cards, emails, phone numbers, valid IPv4 addresses | Heuristic screening; ordinary infrastructure addresses can also match. No data is forwarded to an LLM. |
 
@@ -111,6 +111,7 @@ llm-prompt-injection-firewall/
 ├── scripts/
 │   └── invoke-firewall.py  # SigV4-signed test client for this checkout's API
 ├── tests/
+│   ├── screening-samples.json # Short prompts with the result expected today
 │   ├── test_firewall.py    # Auth, redaction, detection, and IaC contracts
 │   └── test_signed_client.py # SigV4 signing, destination, secret, redirect, and IAM-route checks
 └── terraform/
@@ -470,12 +471,16 @@ check. Fingerprints are correlation metadata. Restrict access to the logs, table
 
 ## Local Validation
 
-The matching view uses Unicode NFKC, removes format controls, folds whitespace and checks one bounded layer of standard or URL-safe Base64. It checks for both restricted instructions and PII in decoded text. This remains a heuristic. The HMAC uses original UTF-8 bytes. Malformed Unicode inputs receive HTTP 400 before screening.
+The matching view uses Unicode NFKC, folds whitespace and checks one bounded layer of standard or URL-safe Base64. Format controls are removed, and the injection patterns run a second time with each format control read as a space. It checks for both restricted instructions and PII in decoded text. This remains a heuristic. The HMAC uses original UTF-8 bytes. Malformed Unicode inputs receive HTTP 400 before screening.
 
-These checks do not deploy or mutate AWS resources:
+These checks do not deploy or mutate AWS resources. The signed-client tests
+import `botocore`, so run them from the client environment. In Git Bash on
+Windows, use `.venv-client/Scripts/python`.
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -m venv .venv-client
+.venv-client/bin/python -m pip install --require-hashes -r requirements-client.lock
+.venv-client/bin/python -m unittest discover -s tests -v
 terraform fmt -check -recursive terraform
 terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
 terraform -chdir=terraform validate
@@ -527,4 +532,4 @@ approved retention/version-deletion process.
 
 ## License
 
-MIT - Use freely for demos and education.
+MIT - Use freely for demos and education. See [LICENSE](LICENSE).
