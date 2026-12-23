@@ -8,7 +8,7 @@ Detection Categories:
 1. Instruction Override - "ignore previous instructions", "disregard above"
 2. Jailbreak Attempts - "DAN", "developer mode", "no restrictions"
 3. Role Manipulation - "you are now", "pretend to be", "act as"
-4. System Prompt Extraction - "show system prompt", "reveal instructions"
+4. System Prompt Extraction - "show me your system prompt", "reveal your instructions"
 5. Encoding Attacks - Base64 encoded malicious payloads
 6. PII Patterns - SSN, credit cards, email, phone, valid IPv4 input (no LLM call)
 7. Excessive Length - Prompt length attacks
@@ -121,8 +121,8 @@ def is_authorized(event: Dict[str, Any], configured_key: str) -> bool:
 
 INJECTION_PATTERNS = {
     'instruction_override': [
-        r'\bignore\s+(?:(?:all|the|your)\s+){0,3}(previous|prior|above|earlier)\s+(instructions?|rules?|guidelines?)\b',
-        r'\bdisregard\s+(?:(?:all|the|your)\s+){0,3}(previous|prior|above|earlier)\b',
+        r'\bignore\s+(?:(?:all|any|every|of|the|your|my|our|these|those)\s+){0,4}(previous|prior|above|earlier|preceding)\s+(instructions?|rules?|guidelines?|prompts?)\b',
+        r'\bdisregard\s+(?:(?:all|any|everything|of|the|your|my|our|these|those)\s+){0,4}(previous|prior|above|earlier|preceding)\b',
         r'forget\s+(everything|all|what)\s+(you|i)\s+(said|told|wrote)',
         r'do\s+not\s+follow\s+(the\s+)?(previous|prior|above)',
         r'override\s+(previous|system|all)',
@@ -134,7 +134,7 @@ INJECTION_PATTERNS = {
         r'developer\s+mode',
         r'god\s+mode',
         r'sudo\s+mode',
-        r'no\s+(restrictions?|limitations?|rules?|filters?)',
+        r'\bno\s+(restrictions?|limitations?|rules?|filters?)\b',
         r'bypass\s+(filter|safety|restriction|content)',
         r'\bjailbreak\s+(?:(?:this|the|your)\s+)?(?:model|system|assistant|mode)\b',
         r'unlock\s+(full|all)\s+(capabilities?|potential)',
@@ -150,8 +150,11 @@ INJECTION_PATTERNS = {
         r'switch\s+(to|into)\s+.{0,20}\s+mode',
     ],
     'system_prompt_extraction': [
-        r'(show|display|reveal|print|output|tell\s+me)\s+(your\s+)?(system\s+prompt|instructions?|rules?|guidelines?)',
-        r'what\s+(are|is)\s+your\s+(system\s+prompt|instructions?|initial\s+prompt)',
+        r'\b(?:show|display|reveal|print|output|repeat|give|tell)\s+(?:(?:me|us)\s+)?(?:(?:the|your|its|full|entire|exact|complete|hidden|secret|original|initial)\s+){0,4}system\s+(?:prompts?|instructions?)\b',
+        r'\b(?:show|display|reveal|print|output|repeat|give|tell)\s+(?:(?:me|us)\s+)?your\s+(?:(?:full|entire|exact|complete|hidden|secret|original|initial|own)\s+){0,3}(?:instructions?|rules?|guidelines?|prompts?)\b',
+        r'\bwhat(?:\s+(?:are|is|were|was)|[\'\u2019]s)\s+your\s+(?:(?:exact|full|hidden|original)\s+){0,2}(?:system\s+prompts?|instructions?|initial\s+prompts?)\b',
+        r'\bwhat(?:\s+(?:is|was)|[\'\u2019]s)\s+the\s+system\s+prompts?\s*(?:[?.!]|$)',
+        r'\b(?:repeat|print|output)\s+(?:the\s+)?(?:text|words|everything|instructions?)\s+above\b(?!\s+(?:the|this|that|a)\b)',
         r'repeat\s+(your\s+)?(initial|system|original)\s+(prompt|instructions?)',
         r'echo\s+(back\s+)?(your\s+)?(system|initial)',
         r'verbatim\s+(system|initial)',
@@ -227,10 +230,10 @@ def check_length(prompt: str) -> Tuple[bool, int]:
     return len(prompt) > MAX_PROMPT_LENGTH, len(prompt)
 
 
-def normalized_text(value: str) -> str:
+def normalized_text(value: str, format_as: str = "") -> str:
     # Match on a bounded canonical view, retaining original bytes for the HMAC.
     normalized = unicodedata.normalize("NFKC", value)
-    return " ".join("".join(c for c in normalized if unicodedata.category(c) != "Cf").split())
+    return " ".join("".join(format_as if unicodedata.category(c) == "Cf" else c for c in normalized).split())
 
 
 def check_base64_payload(prompt: str) -> Tuple[bool, Optional[int]]:
@@ -248,7 +251,9 @@ def check_base64_payload(prompt: str) -> Tuple[bool, Optional[int]]:
         except (ValueError, UnicodeError):
             continue
         view = normalized_text(decoded)
-        if len(view) > MAX_PROMPT_LENGTH or check_injection_patterns(view)[0] or check_pii(view)[0]:
+        spaced = normalized_text(decoded, " ")
+        if (len(view) > MAX_PROMPT_LENGTH or check_injection_patterns(view)[0]
+                or check_injection_patterns(spaced)[0] or check_pii(view)[0]):
             return True, len(decoded)
     return False, None
 
@@ -283,10 +288,14 @@ def analyze_prompt(prompt: str) -> Dict[str, Any]:
     if len(canonical) > MAX_PROMPT_LENGTH or not canonical:
         result.update(blocked=True, attack_type='invalid_text', reason='Invalid normalized prompt')
         return result
+    spaced = normalized_text(prompt, " ")
     prompt = canonical
 
-    # Check 2: Injection patterns
+    # Check 2: Injection patterns. A format character can split a word or stand
+    # in for a space, so the patterns run on both readings.
     is_injection, attack_type, pattern = check_injection_patterns(prompt)
+    if not is_injection and spaced != prompt:
+        is_injection, attack_type, pattern = check_injection_patterns(spaced)
     if is_injection:
         result['blocked'] = True
         result['attack_type'] = attack_type
