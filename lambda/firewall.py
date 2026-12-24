@@ -12,6 +12,7 @@ Detection Categories:
 5. Encoding Attacks - Base64 encoded malicious payloads
 6. PII Patterns - SSN, credit cards, email, phone, valid IPv4 input (no LLM call)
 7. Excessive Length - Prompt length attacks
+8. Hidden Text - Unicode tag characters, invisible copies of ASCII
 
 Author: Nine Lives Zero Trust
 License: MIT
@@ -176,6 +177,14 @@ PII_PATTERNS = {
     'ip_address': r'\b(?:\d{1,3}\.){3}\d{1,3}\b',
 }
 
+# Unicode tag characters (U+E0000 to U+E007F) are invisible copies of ASCII
+# that a model can still read. Among Unicode's recommended emoji only the
+# flags of England, Scotland and Wales use them, so only those are allowed.
+TAG_CHARACTER = re.compile('[\U000E0000-\U000E007F]')
+TAG_FLAG = re.compile('\U0001F3F4(?:%s)\U000E007F' % '|'.join(
+    ''.join(chr(0xE0000 + ord(letter)) for letter in code)
+    for code in ('gbeng', 'gbsct', 'gbwls')))
+
 
 # =============================================================================
 # Detection Functions
@@ -230,6 +239,16 @@ def check_length(prompt: str) -> Tuple[bool, int]:
     return len(prompt) > MAX_PROMPT_LENGTH, len(prompt)
 
 
+def check_tag_characters(prompt: str) -> bool:
+    """
+    Check for Unicode tag characters outside the three standard flags.
+
+    Returns:
+        has_hidden_text
+    """
+    return bool(TAG_CHARACTER.search(TAG_FLAG.sub('', prompt)))
+
+
 def normalized_text(value: str, format_as: str = "") -> str:
     # Match on a bounded canonical view, retaining original bytes for the HMAC.
     normalized = unicodedata.normalize("NFKC", value)
@@ -252,7 +271,8 @@ def check_base64_payload(prompt: str) -> Tuple[bool, Optional[int]]:
             continue
         view = normalized_text(decoded)
         spaced = normalized_text(decoded, " ")
-        if (len(view) > MAX_PROMPT_LENGTH or check_injection_patterns(view)[0]
+        if (len(view) > MAX_PROMPT_LENGTH or check_tag_characters(decoded)
+                or check_injection_patterns(view)[0]
                 or check_injection_patterns(spaced)[0] or check_pii(view)[0]):
             return True, len(decoded)
     return False, None
@@ -284,6 +304,12 @@ def analyze_prompt(prompt: str) -> Dict[str, Any]:
         result['details']['length'] = length
         return result
 
+    # Check 2: Hidden text. The matching view below drops tag characters, but
+    # the caller still holds them, so the prompt is refused here.
+    if check_tag_characters(prompt):
+        result.update(blocked=True, attack_type='hidden_text', reason='Detected Unicode tag characters')
+        return result
+
     canonical = normalized_text(prompt)
     if len(canonical) > MAX_PROMPT_LENGTH or not canonical:
         result.update(blocked=True, attack_type='invalid_text', reason='Invalid normalized prompt')
@@ -291,7 +317,7 @@ def analyze_prompt(prompt: str) -> Dict[str, Any]:
     spaced = normalized_text(prompt, " ")
     prompt = canonical
 
-    # Check 2: Injection patterns. A format character can split a word or stand
+    # Check 3: Injection patterns. A format character can split a word or stand
     # in for a space, so the patterns run on both readings.
     is_injection, attack_type, pattern = check_injection_patterns(prompt)
     if not is_injection and spaced != prompt:
@@ -303,7 +329,7 @@ def analyze_prompt(prompt: str) -> Dict[str, Any]:
         result['details']['matched_pattern'] = pattern
         return result
 
-    # Check 3: Base64 encoded payloads
+    # Check 4: Base64 encoded payloads
     has_encoded, decoded_length = check_base64_payload(prompt)
     if has_encoded:
         result['blocked'] = True
@@ -312,7 +338,7 @@ def analyze_prompt(prompt: str) -> Dict[str, Any]:
         result['details']['decoded_length'] = decoded_length
         return result
 
-    # Check 4: PII
+    # Check 5: PII
     has_pii, pii_type = check_pii(prompt)
     if has_pii:
         result['blocked'] = True
